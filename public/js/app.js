@@ -27,8 +27,11 @@ class MilkCountApp {
             apiConnected: false,
             autoMode: true,
             sourceMode: 'camera', // 'camera' or 'image'
-            imageLoaded: false
+            imageLoaded: false,
+            lastDetectionTime: null
         };
+
+        this.sessionId = this.generateSessionId();
 
         // ====================================================================
         // CONFIGURATION
@@ -137,6 +140,8 @@ class MilkCountApp {
             latencyValue: document.getElementById('latencyValue'),
             fpsCounter: document.getElementById('fpsCounter'),
             sessionDuration: document.getElementById('sessionDuration'),
+            trayCount: document.getElementById('trayCount'),
+            colorBreakdown: document.getElementById('colorBreakdown'),
 
             // Status indicator
             statusIndicator: document.getElementById('statusIndicator'),
@@ -462,6 +467,16 @@ class MilkCountApp {
             const response = await this.sendToBackend(base64Image);
 
             if (response.success) {
+                // Re-classify generic labels using color analysis
+                response.predictions = response.predictions.map(pred => {
+                    const cls = (pred.class || '').toLowerCase();
+                    if (cls === 'packaging' || cls === 'milk_packet' || cls === 'packet' || cls === '') {
+                        const newClass = this.renderer.analyzeBoxColor(img, pred, response.image);
+                        return { ...pred, class: newClass };
+                    }
+                    return pred;
+                });
+
                 const detectionCount = response.predictions.length;
 
                 // Draw detections on canvas
@@ -483,6 +498,39 @@ class MilkCountApp {
                 this.updateStatus('online', 'Analysis complete');
                 this.addLogEntry(`Detected ${detectionCount} packet(s) in image`, 'success');
                 this.showToast('Analysis Complete', `Found ${detectionCount} milk packet(s)`);
+
+                // Update color breakdown and tray count for image
+                const classCounts = {};
+                let imageTrayCount = 0;
+                let imagePacketCount = 0;
+
+                response.predictions.forEach(p => {
+                    const cls = p.class || 'Packet';
+                    if (cls.toLowerCase().includes('tray') || cls.toLowerCase().includes('crate')) {
+                        imageTrayCount++;
+                    } else {
+                        imagePacketCount++;
+                        classCounts[cls] = (classCounts[cls] || 0) + 1;
+                    }
+                });
+                
+                this.elements.totalCount.textContent = imagePacketCount;
+                this.elements.trayCount.textContent = imageTrayCount;
+                this.renderColorBreakdown(classCounts);
+
+                // Save each detection to Supabase
+                response.predictions.forEach(p => {
+                    const cls = p.class || 'Packet';
+                    const isTray = cls.toLowerCase().includes('tray') || cls.toLowerCase().includes('crate');
+                    
+                    this.saveDetectionToServer({
+                        session_id: this.sessionId,
+                        type: isTray ? 'tray' : 'packet',
+                        class_name: cls,
+                        confidence: p.confidence,
+                        tray_id: isTray ? 'upload_tray' : null // Image mode doesn't track nesting IDs the same way
+                    });
+                });
 
             } else {
                 this.updateStatus('offline', 'Analysis failed');
@@ -521,14 +569,17 @@ class MilkCountApp {
             const width = pred.width * scaleX;
             const height = pred.height * scaleY;
 
+            // Use renderer's class color for consistency
+            const color = this.renderer.getClassColor(pred.class);
+
             // Draw box
-            ctx.strokeStyle = '#22c55e';
+            ctx.strokeStyle = color;
             ctx.lineWidth = 3;
             ctx.strokeRect(x, y, width, height);
 
             // Draw corner accents
             const cornerLength = Math.min(15, width / 4, height / 4);
-            ctx.strokeStyle = '#22c55e';
+            ctx.strokeStyle = color;
             ctx.lineWidth = 4;
             ctx.lineCap = 'round';
 
@@ -566,7 +617,7 @@ class MilkCountApp {
             const textWidth = ctx.measureText(label).width;
 
             // Label background
-            ctx.fillStyle = '#22c55e';
+            ctx.fillStyle = color;
             ctx.fillRect(x, y - 24, textWidth + 12, 22);
 
             // Label text
@@ -703,6 +754,8 @@ class MilkCountApp {
         this.elements.avgConfidence.textContent = '--%';
         this.elements.packetsPerMin.textContent = '0';
         this.elements.sessionDuration.textContent = 'Session: 00:00:00';
+        this.elements.trayCount.textContent = '0';
+        this.elements.colorBreakdown.innerHTML = '<div class="color-empty">No packets detected</div>';
 
         // Clear log
         this.clearLog();
@@ -754,6 +807,16 @@ class MilkCountApp {
             const response = await this.sendToBackend(frame);
 
             if (response.success) {
+                // Re-classify generic labels using color analysis
+                response.predictions = response.predictions.map(pred => {
+                    const cls = (pred.class || '').toLowerCase();
+                    if (cls === 'packaging' || cls === 'milk_packet' || cls === 'packet' || cls === '') {
+                        const newClass = this.renderer.analyzeBoxColor(this.elements.videoElement, pred, response.image);
+                        return { ...pred, class: newClass };
+                    }
+                    return pred;
+                });
+
                 // Process detections through tracker
                 const result = this.tracker.processFrame(response.predictions);
 
@@ -836,7 +899,8 @@ class MilkCountApp {
 
             // Update FPS display
             const fps = this.renderer.getFps();
-            this.elements.fpsCounter.querySelector('.fps-value').textContent = fps;
+            const fpsValue = this.elements.fpsCounter?.querySelector('.fps-value');
+            if (fpsValue) fpsValue.textContent = fps;
 
             requestAnimationFrame(render);
         };
@@ -861,7 +925,9 @@ class MilkCountApp {
                 .map(v => v.toString().padStart(2, '0'))
                 .join(':');
 
-            this.elements.sessionDuration.textContent = `Session: ${formatted}`;
+            if (this.elements.sessionDuration) {
+                this.elements.sessionDuration.textContent = `Session: ${formatted}`;
+            }
         }, 1000);
     }
 
@@ -907,6 +973,12 @@ class MilkCountApp {
         const stats = this.tracker.getStats();
         this.elements.packetsPerMin.textContent = stats.packetsPerMinute;
 
+        // Tray count
+        this.elements.trayCount.textContent = result.trayCount;
+
+        // Color breakdown
+        this.renderColorBreakdown(result.classCounts);
+
         // Animate count if new
         if (result.newCountsThisFrame > 0) {
             this.elements.totalCount.classList.add('count-bump');
@@ -914,6 +986,33 @@ class MilkCountApp {
                 this.elements.totalCount.classList.remove('count-bump');
             }, 300);
         }
+    }
+
+    renderColorBreakdown(classCounts) {
+        const container = this.elements.colorBreakdown;
+        const classes = Object.keys(classCounts);
+
+        if (classes.length === 0) {
+            container.innerHTML = '<div class="color-empty">No packets detected</div>';
+            return;
+        }
+
+        // Sort by count (descending)
+        const sortedEntries = Object.entries(classCounts)
+            .sort((a, b) => b[1] - a[1]);
+
+        // Show only the highest color (top 1) without counts
+        const topClass = sortedEntries[0][0];
+        const color = this.renderer.getClassColor(topClass);
+
+        container.innerHTML = `
+            <div class="color-item highest-only fade-in">
+                <div class="color-info">
+                    <span class="color-dot" style="background: ${color}"></span>
+                    <span class="color-name" style="font-size: 1.5rem; font-weight: 700;">${topClass.split(' ')[0]}</span>
+                </div>
+            </div>
+        `;
     }
 
     updateStatus(state, message) {
@@ -929,7 +1028,79 @@ class MilkCountApp {
     onNewCount(data) {
         const time = new Date().toLocaleTimeString();
         const confidence = Math.round(data.confidence * 100);
-        this.addLogEntry(`Packet #${data.count} counted (${confidence}% confidence)`, 'success');
+        const className = data.class || 'Packet';
+        
+        if (className.toLowerCase().includes('tray') || className.toLowerCase().includes('crate')) {
+            this.addLogEntry(`Tray #${data.trayCount} crossed`, 'info');
+            this.updateTrayBreakdown(data.totalContents || {});
+            
+            // Save to Supabase
+            this.saveDetectionToServer({
+                session_id: this.sessionId,
+                type: 'tray',
+                class_name: className,
+                confidence: data.confidence,
+                tray_id: data.trackId.toString()
+            });
+        } else {
+            this.addLogEntry(`${className} packet #${data.count} counted`, 'success');
+            if (data.trayContents) {
+                this.updateTrayBreakdown(data.trayContents);
+            }
+
+            // Save to Supabase
+            this.saveDetectionToServer({
+                session_id: this.sessionId,
+                type: 'packet',
+                class_name: className,
+                confidence: data.confidence,
+                tray_id: data.trayId ? data.trayId.toString() : null
+            });
+        }
+    }
+
+    async saveDetectionToServer(detectionData) {
+        try {
+            const response = await fetch('/api/save-detection', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(detectionData)
+            });
+            const result = await response.json();
+            if (!result.success) {
+                console.warn('⚠️ Failed to save to Supabase:', result.message);
+            }
+        } catch (error) {
+            console.error('❌ Database Sync Error:', error.message);
+        }
+    }
+
+    generateSessionId() {
+        return 'session_' + Math.random().toString(36).substr(2, 9) + '_' + Date.now();
+    }
+
+    updateTrayBreakdown(contents) {
+        const card = document.getElementById('trayDetailCard');
+        const container = document.getElementById('trayPacketBreakdown');
+        
+        if (!card || !container) return;
+        
+        const entries = Object.entries(contents);
+        if (entries.length === 0) {
+            card.style.display = 'none';
+            return;
+        }
+
+        card.style.display = 'block';
+        container.innerHTML = entries.map(([color, count]) => {
+            const colorValue = this.renderer.getClassColor(color);
+            return `
+                <div class="tray-packet-chip fade-in">
+                    <span class="tray-packet-dot" style="background: ${colorValue}"></span>
+                    <span>${count}x ${color.split(' ')[0]}</span>
+                </div>
+            `;
+        }).join('');
     }
 
     // ========================================================================
@@ -1024,7 +1195,9 @@ class MilkCountApp {
         });
 
         // Update low light badge
-        this.elements.lowLightBadge.style.display = this.config.lowLightMode ? 'flex' : 'none';
+        if (this.elements.lowLightBadge) {
+            this.elements.lowLightBadge.style.display = this.config.lowLightMode ? 'flex' : 'none';
+        }
 
         // Restart capture loop with new interval
         if (this.state.isRunning) {
@@ -1077,6 +1250,26 @@ class MilkCountApp {
 
         const toast = new bootstrap.Toast(this.elements.notificationToast);
         toast.show();
+    }
+
+    async saveDetectionToServer(detectionData) {
+        try {
+            const response = await fetch('/api/save-detection', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(detectionData)
+            });
+            const result = await response.json();
+            if (!result.success) {
+                console.warn('⚠️ Failed to save to Supabase:', result.message);
+            }
+        } catch (error) {
+            console.error('❌ Database Sync Error:', error.message);
+        }
+    }
+
+    generateSessionId() {
+        return 'session_' + Math.random().toString(36).substr(2, 9) + '_' + Date.now();
     }
 }
 

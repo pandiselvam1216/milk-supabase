@@ -37,8 +37,14 @@ class ObjectTracker {
         // Counter for unique track IDs
         this.nextTrackId = 1;
 
-        // Total confirmed count
+        // Total confirmed count (packets)
         this.totalCount = 0;
+
+        // Tray count
+        this.trayCount = 0;
+
+        // Counts per class
+        this.classCounts = {};
 
         // Counting history for export
         this.countHistory = [];
@@ -51,6 +57,34 @@ class ObjectTracker {
 
         // Callback for new counts
         this.onNewCount = null;
+    }
+
+    /**
+     * Check if a point is within a bounding box
+     */
+    isPointInBox(point, box) {
+        const x1 = box.x - box.width / 2;
+        const y1 = box.y - box.height / 2;
+        const x2 = box.x + box.width / 2;
+        const y2 = box.y + box.height / 2;
+
+        return point.x >= x1 && point.x <= x2 && 
+               point.y >= y1 && point.y <= y2;
+    }
+
+    /**
+     * Find the tray containing this packet detection
+     */
+    findContainingTray(detection) {
+        for (const [trackId, track] of this.tracks) {
+            const className = track.class || '';
+            if (className.toLowerCase().includes('tray') || className.toLowerCase().includes('crate')) {
+                if (this.isPointInBox(detection, track.lastBox)) {
+                    return track;
+                }
+            }
+        }
+        return null;
     }
 
     /**
@@ -101,6 +135,9 @@ class ObjectTracker {
         let bestIOU = 0;
 
         for (const [trackId, track] of this.tracks) {
+            // Only match detections of same class
+            if (detection.class !== track.class) continue;
+
             const iou = this.calculateIOU(detection, track.lastBox);
 
             if (iou > bestIOU && iou >= this.config.iouThreshold) {
@@ -154,7 +191,29 @@ class ObjectTracker {
                 // Check if we should confirm this as a new count
                 if (!track.counted && track.consecutiveFrames >= this.config.consecutiveFramesThreshold) {
                     track.counted = true;
-                    this.totalCount++;
+                    
+                    const className = track.class || 'milk_packet';
+                    
+                    if (className.toLowerCase().includes('tray') || className.toLowerCase().includes('crate')) {
+                        this.trayCount++;
+                        // Initialize contents for tray tracking
+                        track.contents = {};
+                        track.packetCount = 0;
+                    } else {
+                        this.totalCount++;
+                        
+                        // Check if this packet is inside a tray
+                        const containingTray = this.findContainingTray(detection);
+                        if (containingTray) {
+                            containingTray.packetCount++;
+                            containingTray.contents[className] = (containingTray.contents[className] || 0) + 1;
+                            track.inTray = containingTray.id;
+                        }
+                    }
+
+                    // Update class counts
+                    this.classCounts[className] = (this.classCounts[className] || 0) + 1;
+
                     newCountsThisFrame++;
 
                     // Record in history
@@ -164,6 +223,7 @@ class ObjectTracker {
                         timestamp: timestamp,
                         frameNumber: this.frameCount,
                         confidence: track.confidence,
+                        class: className,
                         boundingBox: { ...track.lastBox }
                     });
 
@@ -172,7 +232,11 @@ class ObjectTracker {
                         this.onNewCount({
                             count: this.totalCount,
                             trackId: trackId,
-                            confidence: track.confidence
+                            confidence: track.confidence,
+                            class: className,
+                            trayCount: this.trayCount,
+                            trayContents: track.inTray ? this.tracks.get(track.inTray).contents : null,
+                            totalContents: track.contents || null // If this is a tray, pass its full contents
                         });
                     }
                 }
@@ -233,6 +297,8 @@ class ObjectTracker {
 
         return {
             totalCount: this.totalCount,
+            trayCount: this.trayCount,
+            classCounts: this.classCounts,
             currentFrameDetections: validDetections.length,
             activeTracks: this.tracks.size,
             newCountsThisFrame: newCountsThisFrame,
@@ -266,6 +332,8 @@ class ObjectTracker {
         this.tracks.clear();
         this.nextTrackId = 1;
         this.totalCount = 0;
+        this.trayCount = 0;
+        this.classCounts = {};
         this.countHistory = [];
         this.frameCount = 0;
         this.sessionStart = Date.now();
@@ -289,6 +357,8 @@ class ObjectTracker {
 
         return {
             totalCount: this.totalCount,
+            trayCount: this.trayCount,
+            classCounts: this.classCounts,
             sessionDuration: sessionDuration,
             packetsPerMinute: packetsPerMinute.toFixed(1),
             frameCount: this.frameCount,
@@ -304,6 +374,7 @@ class ObjectTracker {
             sessionStart: new Date(this.sessionStart).toISOString(),
             sessionDuration: (Date.now() - this.sessionStart) / 1000,
             totalCount: this.totalCount,
+            trayCount: this.trayCount,
             frameCount: this.frameCount,
             detections: this.countHistory
         };

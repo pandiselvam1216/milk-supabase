@@ -35,10 +35,16 @@
                 <span class="brand-badge">AI</span>
             </a>
 
-            <!-- Status Indicator -->
-            <div class="status-indicator" id="statusIndicator">
-                <span class="status-dot offline"></span>
-                <span class="status-text">Initializing...</span>
+            <!-- Navbar Actions -->
+            <div class="navbar-actions">
+                <button class="btn btn-manual" data-bs-toggle="modal" data-bs-target="#manualModal">
+                    <i class="bi bi-journal-text me-1"></i>
+                    <span>Manual</span>
+                </button>
+                <div class="status-indicator" id="statusIndicator">
+                    <span class="status-dot offline"></span>
+                    <span class="status-text">Initializing...</span>
+                </div>
             </div>
         </div>
     </nav>
@@ -48,12 +54,12 @@
     <!-- ============================================================== -->
     <main class="main-content">
         <div class="container-fluid">
-            <div class="row g-3">
+            <div class="row g-4 align-items-center">
 
                 <!-- ============================================== -->
                 <!-- LEFT COLUMN: VIDEO FEED -->
                 <!-- ============================================== -->
-                <div class="col-lg-8">
+                <div class="col-lg-8 order-2 order-lg-1">
                     <div class="video-container glass-card">
                         <!-- Video Header -->
                         <div class="video-header">
@@ -119,13 +125,13 @@
                             <canvas id="canvasElement"></canvas>
 
                             <!-- FPS Counter -->
-                            <div class="fps-counter" id="fpsCounter">
+                            <div class="fps-counter d-none" id="fpsCounter">
                                 <span class="fps-value">0</span>
                                 <span class="fps-label">FPS</span>
                             </div>
 
                             <!-- Low Light Indicator -->
-                            <div class="low-light-badge" id="lowLightBadge" style="display: none;">
+                            <div class="low-light-badge d-none" id="lowLightBadge" style="display: none;">
                                 <i class="bi bi-moon-fill"></i>
                                 <span>Low Light Mode</span>
                             </div>
@@ -168,7 +174,7 @@
                 <!-- ============================================== -->
                 <!-- RIGHT COLUMN: STATS & CONTROLS -->
                 <!-- ============================================== -->
-                <div class="col-lg-4">
+                <div class="col-lg-4 order-1 order-lg-2">
                     <!-- Main Counter Card -->
                     <div class="stats-card glass-card counter-card">
                         <div class="counter-header">
@@ -181,8 +187,17 @@
                         </div>
                     </div>
 
+                    <!-- Tray Counter Card -->
+                    <div class="stats-card glass-card tray-card">
+                        <div class="counter-header">
+                            <i class="bi bi-stack"></i>
+                            <span>Trays Crossed</span>
+                        </div>
+                        <div class="counter-value" id="trayCount">0</div>
+                    </div>
+
                     <!-- Stats Grid -->
-                    <div class="stats-grid">
+                    <div class="stats-grid d-none">
                         <!-- Current Frame Detections -->
                         <div class="stat-item glass-card">
                             <div class="stat-icon">
@@ -246,8 +261,36 @@
                         </div>
                     </div>
 
+                    <!-- ============================================== -->
+                    <!-- CURRENT TRAY ANALYSIS -->
+                    <!-- ============================================== -->
+                    <div class="tray-detail-card glass-card mb-3" id="trayDetailCard" style="display: none;">
+                        <div class="card-header border-0 bg-transparent pb-0">
+                            <div class="d-flex align-items-center gap-2">
+                                <i class="bi bi-box-seam-fill text-primary"></i>
+                                <span class="fw-bold text-primary small text-uppercase">Current Tray Analysis</span>
+                            </div>
+                        </div>
+                        <div class="card-body pt-2">
+                            <div id="trayPacketBreakdown" class="tray-content-grid">
+                                <!-- Dynamic content -->
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Color Breakdown Card -->
+                    <div class="color-card glass-card mb-3">
+                        <div class="color-header">
+                            <i class="bi bi-palette-fill"></i>
+                            <span>Predominant Variant</span>
+                        </div>
+                        <div class="color-list" id="colorBreakdown">
+                            <div class="color-empty">No packets detected</div>
+                        </div>
+                    </div>
+
                     <!-- Detection Log -->
-                    <div class="log-card glass-card">
+                    <div class="log-card glass-card d-none">
                         <div class="log-header">
                             <i class="bi bi-journal-text"></i>
                             <span>Activity Log</span>
@@ -355,6 +398,50 @@
             </div>
             <div class="toast-body" id="toastBody">
                 Message here
+            </div>
+        </div>
+    </div>
+
+    <!-- ============================================================== -->
+    <!-- MANUAL MODAL -->
+    <!-- ============================================================== -->
+    <div class="modal fade" id="manualModal" tabindex="-1" aria-labelledby="manualModalLabel" aria-hidden="true">
+        <div class="modal-dialog modal-lg modal-dialog-centered">
+            <div class="modal-content glass-modal">
+                <div class="modal-header border-0">
+                    <h5 class="modal-title" id="manualModalLabel">
+                        <i class="bi bi-journal-text me-2 text-primary"></i>
+                        How Our System Works
+                    </h5>
+                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body p-4">
+                    <div class="manual-grid">
+                        <div class="manual-step">
+                            <div class="step-icon">1</div>
+                            <h6>AI Detection</h6>
+                            <p>Our advanced AI model (Roboflow) scans every frame to identify milk packets and trays with high precision.</p>
+                        </div>
+                        <div class="manual-step">
+                            <div class="step-icon">2</div>
+                            <h6>Intelligent Tracking</h6>
+                            <p>Each object is assigned a unique ID. Our system follows its movement to ensure it's not counted twice.</p>
+                        </div>
+                        <div class="manual-step">
+                            <div class="step-icon">3</div>
+                            <h6>Confirmed Crossing</h6>
+                            <p>Objects are only counted once they are confirmed as valid moving items (seen for 3+ consecutive frames).</p>
+                        </div>
+                        <div class="manual-step">
+                            <div class="step-icon">4</div>
+                            <h6>Real-time Breakdown</h6>
+                            <p>Data is instantly categorized and displayed in the Predominant Variant and counter cards.</p>
+                        </div>
+                    </div>
+                </div>
+                <div class="modal-footer border-0">
+                    <button type="button" class="btn btn-primary px-4" data-bs-dismiss="modal">Got it</button>
+                </div>
             </div>
         </div>
     </div>

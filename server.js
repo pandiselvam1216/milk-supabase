@@ -17,6 +17,7 @@ const express = require('express');
 const cors = require('cors');
 const rateLimit = require('express-rate-limit');
 const path = require('path');
+const { createClient } = require('@supabase/supabase-js');
 
 const app = express();
 
@@ -31,14 +32,26 @@ const CONFIG = {
         workspace: process.env.ROBOFLOW_WORKSPACE || 'cashew-so0fy',
         workflowId: process.env.ROBOFLOW_WORKFLOW_ID || 'find-packagings-2',
         baseUrl: 'https://serverless.roboflow.com'
+    },
+    supabase: {
+        url: process.env.SUPABASE_URL,
+        key: process.env.SUPABASE_KEY
     }
 };
 
 // Validate required environment variables
 if (!CONFIG.roboflow.apiKey) {
     console.error('❌ ERROR: ROBOFLOW_API_KEY is not set in environment variables');
-    console.error('Please create a .env file with your Roboflow API key');
     process.exit(1);
+}
+
+// Initialize Supabase (optional, will warn if missing)
+let supabase = null;
+if (CONFIG.supabase.url && CONFIG.supabase.key) {
+    supabase = createClient(CONFIG.supabase.url, CONFIG.supabase.key);
+    console.log('✅ Supabase: Initialized and ready');
+} else {
+    console.warn('⚠️  Supabase: Credentials missing. Data persistence disabled.');
 }
 
 // ============================================================================
@@ -213,6 +226,49 @@ app.post('/api/detect', async (req, res) => {
             error: 'Detection failed',
             message: error.message,
             latency: latency
+        });
+    }
+});
+
+/**
+ * Save Detection Endpoint
+ * POST /api/save-detection
+ * 
+ * Persists a confirmed detection to Supabase
+ */
+app.post('/api/save-detection', async (req, res) => {
+    if (!supabase) {
+        return res.status(503).json({
+            success: false,
+            error: 'Service Unavailable',
+            message: 'Supabase is not configured'
+        });
+    }
+
+    try {
+        const { session_id, type, class_name, confidence, tray_id } = req.body;
+
+        const { data, error } = await supabase
+            .from('milk_detections')
+            .insert([
+                { 
+                    session_id, 
+                    type, 
+                    class_name, 
+                    confidence, 
+                    tray_id 
+                }
+            ]);
+
+        if (error) throw error;
+
+        res.json({ success: true, data });
+    } catch (error) {
+        console.error('❌ Supabase Save Error:', error.message);
+        res.status(500).json({
+            success: false,
+            error: 'Database error',
+            message: error.message
         });
     }
 });

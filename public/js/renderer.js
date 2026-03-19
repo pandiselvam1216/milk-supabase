@@ -171,10 +171,28 @@ class CanvasRenderer {
     }
 
     /**
+     * Get color for a specific class
+     */
+    getClassColor(className) {
+        if (!className) return this.config.boxColor;
+        
+        const cls = className.toLowerCase();
+        
+        if (cls.includes('blue')) return '#3b82f6';
+        if (cls.includes('red')) return '#ef4444';
+        if (cls.includes('orange')) return '#f97316';
+        if (cls.includes('green')) return '#22c55e';
+        if (cls.includes('tray')) return '#7c3aed'; // Purple for trays
+        
+        return this.config.boxColor; // Default
+    }
+
+    /**
      * Draw label with confidence and status
      */
-    drawLabel(track, x, y, color) {
+    drawLabel(track, x, y, defaultColor) {
         const padding = this.config.labelPadding;
+        const color = this.getClassColor(track.class);
 
         // Build label text
         let labelText = track.class || 'Packet';
@@ -280,6 +298,111 @@ class CanvasRenderer {
         this.ctx.beginPath();
         this.ctx.arc(centerX, centerY, radius, angle, angle + Math.PI * 1.5);
         this.ctx.stroke();
+    }
+
+    /**
+     * Analyze the color of a detection box using grid sampling
+     * prioritizes vibrant colors by filtering out white/gray neutral pixels
+     */
+    analyzeBoxColor(source, box, imageInfo) {
+        try {
+            // Create temp canvas for sampling
+            const sampleCanvas = document.createElement('canvas');
+            const sampleCtx = sampleCanvas.getContext('2d', { willReadFrequently: true });
+            
+            const sourceWidth = source.videoWidth || source.naturalWidth;
+            const sourceHeight = source.videoHeight || source.naturalHeight;
+            
+            const scaleX = imageInfo ? sourceWidth / imageInfo.width : 1;
+            const scaleY = imageInfo ? sourceHeight / imageInfo.height : 1;
+            
+            const x = (box.x - box.width / 2) * scaleX;
+            const y = (box.y - box.height / 2) * scaleY;
+            const width = box.width * scaleX;
+            const height = box.height * scaleY;
+
+            // Define grid (3x3 sampling points across the box)
+            const cols = 3;
+            const rows = 3;
+            const colorBuckets = { 'Orange': 0, 'Blue': 0, 'Red': 0, 'Green': 0, 'Neutral': 0 };
+
+            sampleCanvas.width = 1;
+            sampleCanvas.height = 1;
+
+            for (let r_idx = 0; r_idx < rows; r_idx++) {
+                for (let c_idx = 0; c_idx < cols; c_idx++) {
+                    // Use inner 70% of the box to avoid background (crate) bleed
+                    const innerScale = 0.7;
+                    const sampleX = x + (width * (1 - innerScale) / 2) + (width * innerScale * (c_idx + 1) / (cols + 1));
+                    const sampleY = y + (height * (1 - innerScale) / 2) + (height * innerScale * (r_idx + 1) / (rows + 1));
+
+                    // Sample 5x5 area around point for stability
+                    sampleCtx.clearRect(0, 0, 1, 1);
+                    sampleCtx.drawImage(
+                        source,
+                        Math.max(0, sampleX - 2), Math.max(0, sampleY - 2), 
+                        5, 5,
+                        0, 0, 1, 1
+                    );
+
+                    const data = sampleCtx.getImageData(0, 0, 1, 1).data;
+                    const r = data[0], g = data[1], b = data[2];
+
+                    // HSV conversion
+                    const max = Math.max(r, g, b);
+                    const min = Math.min(r, g, b);
+                    const delta = max - min;
+                    const s = max === 0 ? 0 : delta / max;
+                    const v = max / 255;
+
+                    // FILTER neutrals (White, Gray, Black)
+                    // If saturation is low or brightness is extreme, it's neutral packaging
+                    if (s < 0.22 || v < 0.15 || v > 0.95) {
+                        colorBuckets['Neutral']++;
+                        continue;
+                    }
+
+                    // Hue calculation
+                    let h = 0;
+                    if (delta !== 0) {
+                        if (max === r) h = ((g - b) / delta) % 6;
+                        else if (max === g) h = (b - r) / delta + 2;
+                        else h = (r - g) / delta + 4;
+                        h = Math.round(h * 60);
+                        if (h < 0) h += 360;
+                    }
+
+                    // Categorize based on Hue
+                    // Merge Red into Orange for brand consistency (most red is actually orange ink)
+                    if ((h >= 0 && h <= 55) || (h >= 345)) colorBuckets['Orange']++; 
+                    else if (h > 180 && h <= 275) colorBuckets['Blue']++; 
+                    else if (h > 60 && h <= 170) colorBuckets['Green']++;
+                    else colorBuckets['Neutral']++;
+                }
+            }
+
+            // Find dominant vibrant color
+            let dominantColor = 'Neutral';
+            let maxVotes = 0;
+
+            for (const [color, votes] of Object.entries(colorBuckets)) {
+                if (color === 'Neutral') continue;
+                if (votes > maxVotes) {
+                    maxVotes = votes;
+                    dominantColor = color;
+                }
+            }
+
+            // Fallback to White if no vibrant color found
+            if (dominantColor === 'Neutral' || maxVotes === 0) {
+                return 'White Packet';
+            }
+
+            return `${dominantColor} Packet`;
+        } catch (error) {
+            console.warn('Robust color analysis failed:', error);
+            return 'Packet';
+        }
     }
 }
 
